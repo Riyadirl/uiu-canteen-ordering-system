@@ -20,7 +20,7 @@
 
 ## Live demo
 
-> **Live link: _to be added after deployment_** (Render free tier — first load after idle can take ~30–60 seconds while the service wakes; demo data resets on redeploy).
+> **Live link: https://uiu-canteen.onrender.com** — explore instantly, no sign-up needed (one-click demo student / owner / admin / delivery), or register a real account. Render free tier — first load after idle can take ~30–60 seconds while the service wakes; demo data resets on redeploy.
 
 The menu is public — no login wall. From the landing page you can browse food, fill a cart, and use the one-click **Explore as Demo Student / Canteen Owner / Admin / Delivery** buttons to see every part of the project within a couple of clicks. Real **Register / Login** are right beside them.
 
