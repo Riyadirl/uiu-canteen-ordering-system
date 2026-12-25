@@ -1,0 +1,16 @@
+# Render Blueprint — one free Docker web service (website + API + SQLite).
+# Deploy: Render dashboard -> New -> Blueprint -> connect this repo -> Apply.
+services:
+  - type: web
+    name: uiu-canteen
+    runtime: docker
+    plan: free
+    healthCheckPath: /health.php
+    envVars:
+      - key: DEMO_MODE
+        value: "true"   # one-click demo accounts for the live showcase
+      - key: DB_PATH
+        value: /app/data/app.sqlite
+      # Free-tier disk is ephemeral: SQLite + uploads reset on redeploy.
+      # For real use set DEMO_MODE=false and point DB_DSN/DB_USER/DB_PASS
+      # at a managed MySQL database (see README).

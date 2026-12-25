@@ -1,96 +1,80 @@
 <?php
-session_start();
-include("../config/config.php");
+require __DIR__ . '/../config/config.php';
+$user = require_role(['for_order', 'admin']);
+$pdo = db();
 
+/* Student can cancel a still-pending order (stock is restored). */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel'])) {
+    csrf_check();
+    $orderId = (int)$_POST['order_id'];
+    $stmt = $pdo->prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?');
+    $stmt->execute([$orderId, $user['id']]);
+    $order = $stmt->fetch();
+    if ($order && $order['status'] === 'pending') {
+        $pdo->beginTransaction();
+        $items = $pdo->prepare('SELECT * FROM order_items WHERE order_id = ?');
+        $items->execute([$orderId]);
+        $restore = $pdo->prepare('UPDATE food SET quantity = quantity + ? WHERE id = ?');
+        foreach ($items->fetchAll() as $item) {
+            if ($item['food_id']) {
+                $restore->execute([(int)$item['quantity'], (int)$item['food_id']]);
+            }
+        }
+        $pdo->prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?")->execute([$orderId]);
+        $pdo->commit();
+        flash('Order #' . $orderId . ' cancelled and stock restored.');
+    } else {
+        flash('Only pending orders can be cancelled.', 'warning');
+    }
+    redirect('user_dashBoard.php');
+}
 
-
-$user_id = $_SESSION['user_id'];
-
-
-$order_query = "SELECT id, order_date, total_price, status FROM orders WHERE user_id = '$user_id' ORDER BY order_date DESC";
-$order_run = mysqli_query($conn, $order_query);
-
-
-$has_orders = mysqli_num_rows($order_run) > 0;
+$stmt = $pdo->prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC');
+$stmt->execute([$user['id']]);
+$orders = $stmt->fetchAll();
+$badge = ['pending' => 'warning', 'preparing' => 'info', 'ready' => 'primary',
+          'out_for_delivery' => 'secondary', 'completed' => 'success', 'cancelled' => 'danger'];
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>User Dashboard</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-        }
-        .dashboard-container {
-            margin-top: 50px;
-        }
-        .order-table {
-            width: 100%;
-            margin-top: 20px;
-        }
-        .order-table th, .order-table td {
-            padding: 15px;
-            text-align: center;
-            vertical-align: middle;
-        }
-        .status-pending {
-            color: #ffc107;
-            font-weight: bold;
-        }
-        .status-completed {
-            color: #28a745;
-            font-weight: bold;
-        }
-        .order-status {
-            padding: 5px 10px;
-            border-radius: 5px;
-        }
-        .status-pending {
-            background-color: #fff3cd;
-        }
-        .status-completed {
-            background-color: #d4edda;
-        }
-    </style>
+    <title>My Orders — UIU Canteen</title>
 </head>
 <body>
-    <?php include("../include/usernav.php"); ?>
-    <div class="container dashboard-container">
-        <h2>Your Order History</h2>
-
-        <?php if ($has_orders): ?>
-            <table class="table order-table table-bordered">
-                <thead>
-                    <tr>
-                        <th>Order ID</th>
-                        <th>Order Date</th>
-                        <th>Total Price</th>
-                        <th>Status</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php while ($order = mysqli_fetch_assoc($order_run)): ?>
-                        <tr>
-                            <td><?php echo $order['id']; ?></td>
-                            <td><?php echo date("F j, Y, g:i a", strtotime($order['order_date'])); ?></td>
-                            <td><?php echo $order['total_price']; ?> tk</td>
-                            <td>
-                                <span class="order-status <?php echo $order['status'] == 'pending' ? 'status-pending' : 'status-completed'; ?>">
-                                    <?php echo ucfirst($order['status']); ?>
-                                </span>
-                            </td>
-                        </tr>
-                    <?php endwhile; ?>
-                </tbody>
-            </table>
-        <?php else: ?>
-            <p>You have not placed any orders yet.</p>
-        <?php endif; ?>
-    </div>
-    <?php include('../include/footer.php'); ?>
-</body>
-</html>
+<?php include __DIR__ . '/../includes/nav.php'; ?>
+<div class="container my-4">
+    <h2>Your Order History</h2>
+    <?php if (!$orders): ?>
+        <p class="text-muted">You have not placed any orders yet. <a href="userHome.php">Browse the menu</a></p>
+    <?php else: ?>
+    <table class="table table-bordered text-center align-middle">
+        <thead><tr><th>Order</th><th>Date</th><th>Location</th><th>Total</th><th>Status</th><th>Action</th></tr></thead>
+        <tbody>
+        <?php foreach ($orders as $order): ?>
+            <tr>
+                <td><a href="order.php?id=<?= (int)$order['id'] ?>">#<?= (int)$order['id'] ?></a></td>
+                <td><?= e(date('F j, Y, g:i a', strtotime($order['order_date']))) ?></td>
+                <td><?= e($order['location']) ?></td>
+                <td><?= e(money($order['total_price'])) ?></td>
+                <td><span class="badge bg-<?= e($badge[$order['status']] ?? 'secondary') ?>">
+                    <?= e(ucwords(str_replace('_', ' ', $order['status']))) ?></span></td>
+                <td>
+                    <?php if ($order['status'] === 'pending'): ?>
+                    <form method="post" action="user_dashBoard.php" class="d-inline">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="order_id" value="<?= (int)$order['id'] ?>">
+                        <button type="submit" name="cancel" value="1" class="btn btn-outline-danger btn-sm"
+                                onclick="return confirm('Cancel this order?')">Cancel</button>
+                    </form>
+                    <?php endif; ?>
+                    <a href="order.php?id=<?= (int)$order['id'] ?>" class="btn btn-outline-primary btn-sm">Details</a>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+    <?php endif; ?>
+</div>
+<?php include __DIR__ . '/../includes/footer.php'; ?>

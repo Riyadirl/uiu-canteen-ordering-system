@@ -1,28 +1,29 @@
 <?php
-session_start();
-$canteen_id = $_SESSION['canteen_id'];
-include('../config/config.php');
-if (isset($_POST['edit'])) {
-    echo $_POST['id'];
-}
-if (isset($_POST['delete'])) {
-    $id = $_POST['id'];
-    $image = $_POST['img'];
-    $file = "../assets/images/food/$canteen_id/$image";
-    $query = "DELETE FROM `food` WHERE id = '$id'";
-    if (file_exists($file)) {
-        // Attempt to delete the file
-        if (unlink($file)) {
-            $run = mysqli_query($conn, $query);
-            if ($run) {
-                header('location:canteenOwnerHome.php');
-            }
-        } else {
-            echo "The file could not be deleted.";
-        }
-    } else {
-        echo "The file does not exist.";
-    }
+require __DIR__ . '/../config/config.php';
+$user = require_role(['canteen_owner', 'admin']);
+$pdo = db();
+$canteen = owner_canteen($pdo, $user['id']);
 
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !isset($_POST['delete'])) {
+    redirect('canteenOwnerHome.php');
 }
-?>
+csrf_check();
+$foodId = (int)($_POST['id'] ?? 0);
+
+// Only the owning canteen can delete its food; the image name comes from
+// the database (never from the request), so no path traversal is possible.
+$stmt = $pdo->prepare('SELECT * FROM food WHERE id = ? AND canteen_id = ?');
+$stmt->execute([$foodId, $canteen['id']]);
+$food = $stmt->fetch();
+if ($food) {
+    $pdo->prepare('DELETE FROM food WHERE id = ? AND canteen_id = ?')
+        ->execute([$foodId, $canteen['id']]);
+    $upload = APP_ROOT . '/assets/images/food/uploads/' . basename((string)$food['image']);
+    if ($food['image'] !== '' && is_file($upload)) {
+        unlink($upload); // uploaded images only; seeded photos are kept
+    }
+    flash('Food item deleted.');
+} else {
+    flash('Food item not found in your canteen.', 'warning');
+}
+redirect('canteenOwnerHome.php');

@@ -1,31 +1,43 @@
 <?php
-session_start(); 
-include("../config/config.php");
+require __DIR__ . '/../config/config.php';
+$pdo = db();
 
-$query = "SELECT `id`, `foodname`, `image`, `price`, `quantity`, `canteen_id` FROM `food` WHERE 1";
-$run = mysqli_query($conn, $query);
-
-
-if (isset($_POST['cbtn'])) {
-    $food_id = $_POST['id'];
-    
-   
-    if (isset($_SESSION['cart'][$food_id])) {
-        $_SESSION['cart'][$food_id]['quantity']++;
-    } else {
-        
-        $food_query = "SELECT `id`, `foodname`, `price`, `canteen_id`, `image` FROM `food` WHERE `id` = $food_id";
-        $food_run = mysqli_query($conn, $food_query);
-        $food = mysqli_fetch_assoc($food_run);
-
-        $_SESSION['cart'][$food_id] = [
+/* Add to cart — works for guests too; login is only needed at checkout. */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cbtn'])) {
+    csrf_check();
+    $foodId = (int)($_POST['id'] ?? 0);
+    $stmt = $pdo->prepare('SELECT * FROM food WHERE id = ?');
+    $stmt->execute([$foodId]);
+    $food = $stmt->fetch();
+    if ($food && (int)$food['quantity'] > 0) {
+        $current = $_SESSION['cart'][$foodId]['quantity'] ?? 0;
+        $_SESSION['cart'][$foodId] = [
             'foodname' => $food['foodname'],
-            'price' => $food['price'],
-            'canteen_id' => $food['canteen_id'],
+            'price' => (float)$food['price'],
+            'canteen_id' => (int)$food['canteen_id'],
             'image' => $food['image'],
-            'quantity' => 1 
+            'quantity' => min($current + 1, (int)$food['quantity']),
         ];
+        flash($food['foodname'] . ' added to cart.');
+    } else {
+        flash('That item is sold out.', 'warning');
     }
+    redirect('userHome.php');
+}
+
+$search = trim($_GET['q'] ?? '');
+if ($search !== '') {
+    $stmt = $pdo->prepare(
+        'SELECT f.*, c.canteen_name FROM food f JOIN canteen c ON c.id = f.canteen_id
+         WHERE f.foodname LIKE ? OR f.description LIKE ? ORDER BY f.foodname'
+    );
+    $like = '%' . $search . '%';
+    $stmt->execute([$like, $like]);
+    $foods = $stmt->fetchAll();
+} else {
+    $foods = $pdo->query(
+        'SELECT f.*, c.canteen_name FROM food f JOIN canteen c ON c.id = f.canteen_id ORDER BY f.id'
+    )->fetchAll();
 }
 ?>
 <!DOCTYPE html>
@@ -33,75 +45,49 @@ if (isset($_POST['cbtn'])) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Home</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"
-        integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
-    <style>
-        img {
-    height: 150px; 
-    width: 100%;  
-    object-fit: cover; 
-    margin: 0px;
-    border-radius: 20px;
-}
-
-        .col-3 {
-            margin-bottom: 10px;
-        }
-        td {
-            text-align: left;
-        }
-    </style>
-    <script>
-        function confirmOrder(event) {
-            event.preventDefault();
-            let confirmation = confirm("Confirm Order?");
-            if (confirmation) {
-                window.location.href = 'user_dashBoard.php';
-            }
-        }
-    </script>
+    <title>Menu — UIU Canteen</title>
 </head>
 <body>
-    <?php include("../include/usernav.php"); ?>
-    <div class="container text-center">
-        <div class="row">
-            <?php
-            if (mysqli_num_rows($run) > 0) {
-                while ($result = mysqli_fetch_assoc($run)) {
-                    ?>
-                    <div class="col-3">
-                        <form action="" method="post">
-                            <input type="hidden" name="id" value="<?php echo $result['id']; ?>">
-                            <table class="table">
-                                <tr>
-                                    <td colspan="2"><img src="../assets/images/food/<?php echo $result['canteen_id'] ?>/<?php echo $result['image'] ?>" alt="Food Image"></td>
-                                </tr>
-                                <tr>
-                                    <td>Name: </td>
-                                    <td><?php echo $result['foodname'] ?></td>
-                                </tr>
-                                <tr>
-                                    <td>Price: </td>
-                                    <td><?php echo $result['price'] ?> tk</td>
-                                </tr>
-                                <tr>
-                                    <td>Quantity: </td>
-                                    <td><?php echo $result['quantity'] ?></td>
-                                </tr>
-                                <tr>
-                                    <td><input type="submit" value="Add to cart" class="btn btn-primary" name="cbtn"></td>
-                                    <td><input type="button" value="Order Now" class="btn btn-primary" onclick="confirmOrder(event)"></td>
-                                </tr>
-                            </table>
-                        </form>
-                    </div>
-                    <?php
-                }
-            }
-            ?>
+<?php include __DIR__ . '/../includes/nav.php'; ?>
+<div class="container my-4">
+    <h2 class="text-center">Canteen Menu</h2>
+    <p class="text-center text-muted">Browse freely — no login needed. Log in (or use a demo account) only when you check out.</p>
+    <form method="get" class="row justify-content-center mb-4">
+        <div class="col-md-6 d-flex gap-2">
+            <input type="search" name="q" class="form-control" placeholder="Search food…" value="<?= e($search) ?>">
+            <button class="btn btn-dark" type="submit">Search</button>
+            <?php if ($search !== ''): ?><a class="btn btn-outline-secondary" href="userHome.php">Clear</a><?php endif; ?>
         </div>
+    </form>
+
+    <?php if (!$foods): ?>
+        <p class="text-center text-muted">No food items found<?= $search ? ' for “' . e($search) . '”' : '' ?>.</p>
+    <?php endif; ?>
+
+    <div class="row">
+        <?php foreach ($foods as $food): ?>
+        <div class="col-md-3 col-sm-6 mb-4">
+            <div class="card h-100 shadow-sm">
+                <img src="<?= e(food_image_url($food)) ?>" class="card-img-top" alt="<?= e($food['foodname']) ?>"
+                     style="height:150px;object-fit:cover">
+                <div class="card-body">
+                    <h5 class="card-title"><?= e($food['foodname']) ?></h5>
+                    <p class="card-text text-muted small"><?= e($food['description']) ?></p>
+                    <p class="mb-2"><strong><?= e(money($food['price'])) ?></strong>
+                        <span class="text-muted small">· <?= e($food['canteen_name']) ?> · <?= (int)$food['quantity'] ?> available</span></p>
+                    <form method="post" action="userHome.php" class="d-inline">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="id" value="<?= (int)$food['id'] ?>">
+                        <button type="submit" name="cbtn" value="1" class="btn btn-primary btn-sm"
+                            <?= (int)$food['quantity'] <= 0 ? 'disabled' : '' ?>>
+                            <?= (int)$food['quantity'] <= 0 ? 'Sold Out' : 'Add to Cart' ?>
+                        </button>
+                    </form>
+                    <a href="cart.php" class="btn btn-outline-secondary btn-sm">View Cart</a>
+                </div>
+            </div>
+        </div>
+        <?php endforeach; ?>
     </div>
-    <?php include('../include/footer.php'); ?>
-</body>
-</html>
+</div>
+<?php include __DIR__ . '/../includes/footer.php'; ?>

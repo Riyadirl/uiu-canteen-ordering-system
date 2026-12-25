@@ -1,0 +1,7 @@
+# Local database + uploads (seeded automatically on first run)
+data/*.sqlite
+data/*.sqlite-*
+assets/images/food/uploads/*
+!assets/images/food/uploads/.gitkeep
+.env
+COMPLETION-REPORT.md

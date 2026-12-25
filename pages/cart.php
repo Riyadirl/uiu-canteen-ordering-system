@@ -1,232 +1,165 @@
 <?php
-session_start(); 
-include("../config/config.php");
+require __DIR__ . '/../config/config.php';
+$pdo = db();
+$_SESSION['cart'] = $_SESSION['cart'] ?? [];
 
-$user_id = $_SESSION['user_id']; 
+/* ---- cart mutations (POST + CSRF; the old GET remove link is gone) ---- */
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_check();
 
-
-if (!isset($_SESSION['cart']) || empty($_SESSION['cart'])) {
-   
-    echo "<img src='../assets/images/icons/empty-cart.png' alt='No Data Found' />";
-    exit;
-}
-
-// quantity update
-if (isset($_POST['update_quantity'])) {
-    $food_id = $_POST['food_id'];
-    $new_quantity = $_POST['quantity'];
-    if ($new_quantity <= 0) {
-        unset($_SESSION['cart'][$food_id]); 
-    } else {
-        $_SESSION['cart'][$food_id]['quantity'] = $new_quantity;
+    if (isset($_POST['update_quantity'])) {
+        $foodId = (int)$_POST['food_id'];
+        $qty = (int)$_POST['quantity'];
+        if ($qty <= 0) {
+            unset($_SESSION['cart'][$foodId]);
+        } elseif (isset($_SESSION['cart'][$foodId])) {
+            $stmt = $pdo->prepare('SELECT quantity FROM food WHERE id = ?');
+            $stmt->execute([$foodId]);
+            $stock = (int)($stmt->fetchColumn() ?: 0);
+            $_SESSION['cart'][$foodId]['quantity'] = min($qty, max($stock, 0));
+            if ($qty > $stock) {
+                flash('Only ' . $stock . ' available — quantity adjusted.', 'warning');
+            }
+        }
+        redirect('cart.php');
     }
 
-    
-    $total_price = 0;
-    foreach ($_SESSION['cart'] as $item) {
-        $total_price += $item['price'] * $item['quantity'];
+    if (isset($_POST['remove'])) {
+        unset($_SESSION['cart'][(int)$_POST['food_id']]);
+        redirect('cart.php');
+    }
+
+    if (isset($_POST['confirm_order'])) {
+        $user = require_login(); // guests keep their cart, log in, then check out
+        if (empty($_SESSION['cart'])) {
+            flash('Your cart is empty.', 'warning');
+            redirect('userHome.php');
+        }
+        $location = trim($_POST['location'] ?? '');
+        if ($location === '') {
+            flash('Please enter a delivery location on campus.', 'warning');
+            redirect('cart.php');
+        }
+
+        try {
+            $pdo->beginTransaction();
+            $total = 0.0;
+            $lines = [];
+            foreach ($_SESSION['cart'] as $foodId => $item) {
+                // Re-read price/stock server-side — never trust session prices.
+                $stmt = $pdo->prepare('SELECT * FROM food WHERE id = ?');
+                $stmt->execute([(int)$foodId]);
+                $food = $stmt->fetch();
+                if (!$food) {
+                    throw new RuntimeException('An item in your cart no longer exists.');
+                }
+                $qty = (int)$item['quantity'];
+                if ($qty < 1 || $qty > (int)$food['quantity']) {
+                    throw new RuntimeException('Not enough stock for ' . $food['foodname'] . '.');
+                }
+                $total += (float)$food['price'] * $qty;
+                $lines[] = [$food, $qty];
+            }
+
+            $pdo->prepare('INSERT INTO orders (user_id, total_price, status, location) VALUES (?, ?, ?, ?)')
+                ->execute([$user['id'], $total, 'pending', $location]);
+            $orderId = (int)$pdo->lastInsertId();
+
+            $insertItem = $pdo->prepare(
+                'INSERT INTO order_items (order_id, food_id, foodname, price, quantity) VALUES (?, ?, ?, ?, ?)');
+            $decrement = $pdo->prepare('UPDATE food SET quantity = quantity - ? WHERE id = ? AND quantity >= ?');
+            foreach ($lines as [$food, $qty]) {
+                $insertItem->execute([$orderId, $food['id'], $food['foodname'], $food['price'], $qty]);
+                $decrement->execute([$qty, $food['id'], $qty]);
+                if ($decrement->rowCount() !== 1) {
+                    throw new RuntimeException('Stock changed while ordering. Please try again.');
+                }
+            }
+            $pdo->commit();
+            unset($_SESSION['cart']);
+            flash('Order #' . $orderId . ' placed successfully.');
+            redirect('order.php?id=' . $orderId);
+        } catch (Throwable $ex) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            flash($ex->getMessage(), 'danger');
+            redirect('cart.php');
+        }
     }
 }
 
-// Handle item removal
-if (isset($_GET['remove'])) {
-    $food_id = $_GET['remove'];
-    unset($_SESSION['cart'][$food_id]); 
-}
-
-// Recalculate total price if not set yet
-$total_price = 0;
+$total = 0.0;
 foreach ($_SESSION['cart'] as $item) {
-    $total_price += $item['price'] * $item['quantity'];
+    $total += (float)$item['price'] * (int)$item['quantity'];
 }
-
-// order confirmation
-
-if (isset($_POST['confirm_order'])) {
-    $order_date = date('Y-m-d H:i:s');
-    $status = 'pending';
-    $location = $_POST['location'];
-
-   
-    $order_query = "INSERT INTO orders (user_id, order_date, total_price, status, location) VALUES ('$user_id', '$order_date', '$total_price', '$status', '$location')";
-    $order_run = mysqli_query($conn, $order_query);
-    $order_id = mysqli_insert_id($conn); 
-
-    
-    foreach ($_SESSION['cart'] as $food_id => $item) {
-        $foodname = $item['foodname'];
-        $price = $item['price'];
-        $quantity = $item['quantity'];
-
-      
-        $item_query = "INSERT INTO order_items (order_id, food_id, foodname, price, quantity) VALUES ('$order_id', '$food_id', '$foodname', '$price', '$quantity')";
-        mysqli_query($conn, $item_query);
-
-        
-        $update_quantity_query = "UPDATE food SET quantity = quantity - '$quantity' WHERE id = '$food_id'";
-        mysqli_query($conn, $update_quantity_query);
-    }
-
-    
-    unset($_SESSION['cart']);
-
-  
-    header("Location: user_dashboard.php");
-    exit;
-}
-
-
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cart</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-        }
-        .cart-container {
-            margin-top: 50px;
-        }
-        .cart-table {
-            width: 100%;
-        }
-        .cart-table img {
-            width: 100px;
-            border-radius: 10px;
-        }
-        .cart-table td, .cart-table th {
-            padding: 15px;
-            vertical-align: middle;
-        }
-        .cart-total {
-            text-align: right;
-            font-size: 1.5em;
-            font-weight: bold;
-        }
-        .remove-btn {
-            background-color: #dc3545;
-            color: white;
-            border: none;
-            padding: 5px 10px;
-            border-radius: 5px;
-            cursor: pointer;
-        }
-        .remove-btn:hover {
-            background-color: #c82333;
-        }
-        .update-btn {
-            background-color: #007bff;
-            color: white;
-            border: none;
-            padding: 5px 10px;
-            border-radius: 5px;
-            cursor: pointer;
-        }
-        .update-btn:hover {
-            background-color: #0056b3;
-        }
-        .confirm-btn {
-            background-color: #28a745;
-            color: white;
-            padding: 10px 20px;
-            border: none;
-            border-radius: 5px;
-            cursor: pointer;
-            font-size: 1.2em;
-            float: right;
-        }
-        .confirm-btn:hover {
-            background-color: #218838;
-        }
-    </style>
-    
+    <title>Cart — UIU Canteen</title>
+    <link rel="stylesheet" href="../assets/css/cart.css">
 </head>
 <body>
-    <?php include("../include/usernav.php"); ?>
-    <div class="container cart-container">
-        <h2>Your Cart</h2>
-        <table class="table cart-table table-bordered">
-            <thead>
-                <tr>
-                    <th>Food</th>
-                    <th>Image</th>
-                    <th>Price</th>
-                    <th>Quantity</th>
-                    <th>Total</th>
-                    <th>Action</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php foreach ($_SESSION['cart'] as $food_id => $item): ?>
-                    <tr data-price="<?php echo $item['price']; ?>">
-                        <td><?php echo $item['foodname']; ?></td>
-                        <td><img src="../assets/images/food/<?php echo $item['canteen_id']; ?>/<?php echo $item['image']; ?>" alt="Food Image"></td>
-                        <td><?php echo $item['price']; ?> tk</td>
-                        <td>
-                            <form action="cart.php" method="post" class="d-inline-block">
-                                <input type="hidden" name="food_id" value="<?php echo $food_id; ?>">
-                                <input type="number" name="quantity" value="<?php echo $item['quantity']; ?>" min="0" class="form-control d-inline-block" style="width: 80px;">
-                                
-                            </form>
-                        </td>
-                        <td class="item-total"><?php echo $item['price'] * $item['quantity']; ?> tk</td>
-                        <td>
-                            <a href="cart.php?remove=<?php echo $food_id; ?>" class="remove-btn">Remove</a>
-                        </td>
-                    </tr>
-                <?php endforeach; ?>
-            </tbody>
-        </table>
-
-        <div class="cart-total">
-            Total Price: <?php echo $total_price; ?> tk
+<?php include __DIR__ . '/../includes/nav.php'; ?>
+<div class="container my-4">
+    <h2>Your Cart</h2>
+    <?php if (empty($_SESSION['cart'])): ?>
+        <div class="text-center my-5">
+            <img src="../assets/images/icons/empty-cart.png" alt="Empty cart" style="max-width:180px">
+            <p class="mt-3 text-muted">Your cart is empty.</p>
+            <a href="userHome.php" class="btn btn-primary">Browse Menu</a>
         </div>
+    <?php else: ?>
+    <table class="table table-bordered align-middle">
+        <thead><tr><th>Food</th><th>Image</th><th>Price</th><th>Quantity</th><th>Total</th><th>Action</th></tr></thead>
+        <tbody>
+        <?php foreach ($_SESSION['cart'] as $foodId => $item): ?>
+            <tr>
+                <td><?= e($item['foodname']) ?></td>
+                <td><img src="<?= e(food_image_url($item)) ?>" alt="<?= e($item['foodname']) ?>" style="width:90px;border-radius:10px"></td>
+                <td><?= e(money($item['price'])) ?></td>
+                <td>
+                    <form method="post" action="cart.php" class="d-flex gap-1">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="food_id" value="<?= (int)$foodId ?>">
+                        <input type="number" name="quantity" value="<?= (int)$item['quantity'] ?>" min="0" class="form-control" style="width:80px">
+                        <button type="submit" name="update_quantity" value="1" class="btn btn-outline-primary btn-sm">Update</button>
+                    </form>
+                </td>
+                <td><?= e(money($item['price'] * $item['quantity'])) ?></td>
+                <td>
+                    <form method="post" action="cart.php">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="food_id" value="<?= (int)$foodId ?>">
+                        <button type="submit" name="remove" value="1" class="btn btn-danger btn-sm">Remove</button>
+                    </form>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+    <p class="text-end fs-5"><strong>Total: <?= e(money($total)) ?></strong></p>
 
-     
-        <form id="confirmOrderForm" action="cart.php" method="post">
-            <input type="hidden" name="confirm_order" value="1">
-            <h3><label for="location">Enter your location: </label>
-            <input type="text" name="location" id="location"></h3>
-            <button class="confirm-btn" onclick="confirmOrder(event)">Confirm Order</button>
-        </form>
-    </div>
-
-    <script>
-        // Function to update the total price in real-time
-        function updateTotal() {
-            let total = 0;
-            const rows = document.querySelectorAll('.cart-table tbody tr');
-            rows.forEach(row => {
-                const price = parseFloat(row.getAttribute('data-price'));
-                const quantity = row.querySelector('input[name="quantity"]').value;
-                const itemTotal = price * quantity;
-                row.querySelector('.item-total').textContent = itemTotal + ' tk';
-                total += itemTotal;
-            });
-            document.querySelector('.cart-total').textContent = 'Total Price: ' + total + ' tk';
-        }
-
-        // Add event listeners to quantity input fields
-        document.addEventListener('DOMContentLoaded', () => {
-            const quantityInputs = document.querySelectorAll('input[name="quantity"]');
-            quantityInputs.forEach(input => {
-                input.addEventListener('input', updateTotal);
-            });
-        });
-
-        // Confirm order function
-        function confirmOrder(event) {
-            event.preventDefault();
-            let confirmation = confirm("Confirm order?");
-            if (confirmation) {
-                document.getElementById("confirmOrderForm").submit(); // Submit the form
-            }
-        }
-    </script>
-</body>
-</html>
+    <form method="post" action="cart.php" class="mt-4">
+        <?= csrf_field() ?>
+        <div class="mb-3">
+            <label for="location" class="form-label">Delivery location on campus</label>
+            <input type="text" name="location" id="location" class="form-control"
+                   placeholder="e.g. UIU Main Building, Level 3" required>
+        </div>
+        <?php if (current_user()): ?>
+            <button type="submit" name="confirm_order" value="1" class="btn btn-success btn-lg float-end"
+                    onclick="return confirm('Confirm order?')">Confirm Order</button>
+        <?php else: ?>
+            <p class="text-muted">Checkout needs an account — your cart is saved while you
+                <a href="login.php">log in</a> or <a href="register.php">register</a>
+                <?php if (DEMO_MODE): ?>, or use a one-click demo account above<?php endif; ?>.</p>
+            <a href="login.php" class="btn btn-success btn-lg float-end">Login to Checkout</a>
+        <?php endif; ?>
+    </form>
+    <?php endif; ?>
+</div>
+<?php include __DIR__ . '/../includes/footer.php'; ?>

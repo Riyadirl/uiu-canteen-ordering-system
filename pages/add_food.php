@@ -1,91 +1,76 @@
 <?php
-// database
-include('../config/config.php');
-session_start();
-$canteen_id = $_SESSION['canteen_id'];
+require __DIR__ . '/../config/config.php';
+require __DIR__ . '/../includes/upload.php';
+$user = require_role(['canteen_owner', 'admin']);
+$pdo = db();
+$canteen = owner_canteen($pdo, $user['id']);
+$errors = [];
+$values = ['foodname' => '', 'description' => '', 'price' => '', 'quantity' => ''];
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_check();
+    foreach (array_keys($values) as $field) {
+        $values[$field] = trim($_POST[$field] ?? '');
+    }
+    if ($values['foodname'] === '') $errors[] = 'Food name is required.';
+    if (!is_numeric($values['price']) || (float)$values['price'] < 0) $errors[] = 'Price must be a number (0 or more).';
+    if (!preg_match('/^\d+$/', $values['quantity'])) $errors[] = 'Quantity must be a whole number.';
 
-if (isset($_POST['submit'])) {
-    $foodname = $_POST['foodname'];
-    $description = $_POST['description'];
-    $price = $_POST['price'];
-    $quantity = $_POST['quantity'];
-    $canteen_id = 1;
-
-    // image upload
-    $target_dir = "../assets/images/food/$canteen_id/"; // Ensure the 'uploads' folder is writable
-    $image = $_FILES['image']['name'];
-    $target_file = $target_dir . basename($image);
-    move_uploaded_file($_FILES['image']['tmp_name'], $target_file);
-
-    // Insert 
-    $sql = "INSERT INTO food (foodname, image, description, price, quantity, canteen_id) 
-            VALUES ('$foodname', '$image', '$description', '$price', '$quantity', '$canteen_id')";
-
-    if (mysqli_query($conn, $sql)) {
-        echo "<div class='alert alert-success'>Food item added successfully!</div>";
-    } else {
-        echo "<div class='alert alert-danger'>Error: " . mysqli_error($conn) . "</div>";
+    $image = '';
+    if (!$errors) {
+        try {
+            $image = store_food_image($_FILES['image'] ?? []) ?? '';
+        } catch (RuntimeException $ex) {
+            $errors[] = $ex->getMessage();
+        }
+    }
+    if (!$errors) {
+        $pdo->prepare(
+            'INSERT INTO food (foodname, image, description, price, quantity, canteen_id) VALUES (?, ?, ?, ?, ?, ?)'
+        )->execute([$values['foodname'], $image, $values['description'],
+                    (float)$values['price'], (int)$values['quantity'], $canteen['id']]);
+        flash('Food item added successfully.');
+        redirect('canteenOwnerHome.php');
     }
 }
-
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Add Food - UIU Canteen Ordering System</title>
-
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href='../assets/css/add_food.css' rel="stylesheet">
-
-
+    <title>Add Food — UIU Canteen</title>
+    <link href="../assets/css/add_food.css" rel="stylesheet">
 </head>
-
 <body>
-
-    <?php include('../include/canteenOwnerNav.php'); ?>
-
-
-    <div class="container">
-        <h2 class="text-center"><b>ADD NEW FOOD ITEM</b></h2>
-
-        <form action="add_food.php" method="POST" enctype="multipart/form-data">
-            <div class="form-group">
-                <label for="foodname">Food Name</label>
-                <input type="text" name="foodname" id="foodname" class="form-control" placeholder="Enter food name" required>
-            </div>
-
-            <div class="form-group">
-                <label for="image">Food Image</label>
-                <input type="file" name="image" id="image" class="form-control" required>
-            </div>
-
-            <div class="form-group">
-                <label for="description">Description</label>
-                <textarea name="description" id="description" class="form-control" placeholder="Enter food description" rows="3" required></textarea>
-            </div>
-
-            <div class="form-group">
-                <label for="price">Price</label>
-                <input type="number" step="0.01" name="price" id="price" class="form-control" placeholder="Enter price" required>
-            </div>
-
-            <div class="form-group">
-                <label for="quantity">Quantity</label>
-                <input type="number" name="quantity" id="quantity" class="form-control" placeholder="Enter quantity" required>
-            </div>
-
-            <button type="submit" name="submit" class="btn btn-primary w-100">Add Food</button>
-        </form>
-    </div>
-
-
-    <script src="https://cdn.jsdelivr.net/npm/@popperjs/core@2.11.6/dist/umd/popper.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.min.js"></script>
-</body>
-
-</html>
+<?php include __DIR__ . '/../includes/nav.php'; ?>
+<div class="container my-4" style="max-width:640px">
+    <h2 class="text-center">Add New Food Item</h2>
+    <p class="text-muted text-center">For <?= e($canteen['canteen_name']) ?></p>
+    <?php foreach ($errors as $error): ?><div class="alert alert-danger"><?= e($error) ?></div><?php endforeach; ?>
+    <form method="post" action="add_food.php" enctype="multipart/form-data">
+        <?= csrf_field() ?>
+        <div class="mb-3">
+            <label for="foodname" class="form-label">Food Name</label>
+            <input type="text" name="foodname" id="foodname" class="form-control" required value="<?= e($values['foodname']) ?>">
+        </div>
+        <div class="mb-3">
+            <label for="image" class="form-label">Food Image (JPG/PNG/GIF/WebP, max 2 MB, optional)</label>
+            <input type="file" name="image" id="image" class="form-control" accept="image/jpeg,image/png,image/gif,image/webp">
+        </div>
+        <div class="mb-3">
+            <label for="description" class="form-label">Description</label>
+            <textarea name="description" id="description" class="form-control" rows="3"><?= e($values['description']) ?></textarea>
+        </div>
+        <div class="mb-3">
+            <label for="price" class="form-label">Price (tk)</label>
+            <input type="number" step="0.01" min="0" name="price" id="price" class="form-control" required value="<?= e($values['price']) ?>">
+        </div>
+        <div class="mb-3">
+            <label for="quantity" class="form-label">Quantity in Stock</label>
+            <input type="number" min="0" name="quantity" id="quantity" class="form-control" required value="<?= e($values['quantity']) ?>">
+        </div>
+        <button type="submit" class="btn btn-primary w-100">Add Food</button>
+    </form>
+</div>
+<?php include __DIR__ . '/../includes/footer.php'; ?>
